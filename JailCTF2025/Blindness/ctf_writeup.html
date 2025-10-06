@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CTF Write‑up — "blindness" challenge</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--muted:#9aa4b2;--accent:#6ee7b7;--code:#0b1620}
+    html,body{height:100%;margin:0;font-family:Inter,ui-sans-serif,system-ui,Segoe UI,Roboto,'Helvetica Neue',Arial}
+    body{background:linear-gradient(180deg,#071028 0%,#071226 100%);color:#e6eef6;padding:32px}
+    .container{max-width:980px;margin:0 auto}
+    header{display:flex;align-items:center;gap:16px;margin-bottom:24px}
+    h1{font-size:28px;margin:0}
+    .meta{color:var(--muted);font-size:13px}
+    .card{background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(255,255,255,0.01));border-radius:12px;padding:20px;margin-bottom:18px;box-shadow:0 6px 24px rgba(2,6,23,0.6)}
+    pre{background:var(--code);padding:14px;border-radius:8px;overflow:auto;color:#cfeef0}
+    code{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Roboto Mono,monospace;font-size:13px}
+    .section-title{display:flex;justify-content:space-between;align-items:center}
+    .btn{background:transparent;border:1px solid rgba(255,255,255,0.06);padding:6px 10px;border-radius:8px;color:var(--muted);cursor:pointer}
+    .lead{color:var(--muted);margin-top:6px}
+    .steps{counter-reset:step;margin:0;padding:0;list-style:none}
+    .steps li{margin:12px 0;padding-left:36px;position:relative}
+    .steps li:before{counter-increment:step;content:counter(step);position:absolute;left:0;top:2px;background:#0b1220;border:1px solid rgba(255,255,255,0.03);width:28px;height:28px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:var(--accent)}
+    footer{color:var(--muted);font-size:13px;margin-top:18px}
+    .flex{display:flex;gap:12px;align-items:center}
+    .copy{float:right;margin-left:8px}
+    .badge{background:rgba(255,255,255,0.03);padding:4px 8px;border-radius:999px;font-size:12px;color:var(--muted)}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>CTF Write‑up: <em>blindness</em></h1>
+        <div class="meta">Challenge type: web / remote eval &middot; Difficulty: easy-medium &middot; Author: (your name)</div>
+      </div>
+      <div style="margin-left:auto" class="badge">English write‑up</div>
+    </header>
+
+    <section class="card">
+      <div class="section-title">
+        <h2 style="margin:0">Summary</h2>
+        <button class="btn" onclick="toggle('summary')">Toggle</button>
+      </div>
+      <p id="summary" class="lead">This document explains a vulnerability in a small Python program that reads one-line input and passes it to <code>eval</code> with an intentionally empty <code>__builtins__</code> mapping but with a <code>flag</code> variable available in the globals. The write‑up shows how a carefully-crafted expression can cause an exception whose representation contains the flag string, leaking it in the server traceback. The real flag is not included in this public write‑up — examples use the placeholder <code>&lt;FLAG&gt;</code>.</p>
+    </section>
+
+    <section class="card">
+      <div class="section-title">
+        <h2 style="margin:0">Vulnerable code</h2>
+        <button class="btn" onclick="toggle('vcode')">Show/Hide</button>
+      </div>
+      <pre id="vcode"><code># main.py
+#!/usr/local/bin/python3
+import sys
+inp = input('blindness > ')
+sys.stdout.close()
+flag = open('flag.txt').read()
+eval(inp, {'__builtins__': {}, 'flag': flag})
+print('bye bye')
+</code></pre>
+      <p class="lead">Key points: the program uses <code>eval</code> with an empty <code>__builtins__</code> to try to limit functionality, but it exposes the secret <code>flag</code> in the globals dict passed to <code>eval</code>. This combination enables a surprising information leak via Python exception objects.</p>
+    </section>
+
+    <section class="card">
+      <div class="section-title">
+        <h2 style="margin:0">Vulnerability explanation</h2>
+        <button class="btn" onclick="toggle('vuln')">Toggle</button>
+      </div>
+      <div id="vuln">
+        <ol class="lead">
+          <li>The program gives the <code>flag</code> string to the <code>eval</code> environment as a global variable.</li>
+          <li>Because <code>__builtins__</code> is an empty dict, many normal operations (calls to <code>open</code>, <code>__import__</code>, etc.) are disabled — but that does not prevent expressions from being evaluated, nor does it prevent exceptions from being raised.</li>
+          <li>In Python, when an exception is raised and not caught, the interpreter prints a traceback that includes the exception object's representation, which for many exceptions (like <code>KeyError</code>) contains the missing key's representation.</li>
+          <li>If you write an expression that attempts to index into a mapping with the actual <code>flag</code> string as the key — but without quoting it — Python will evaluate the name <code>flag</code> to the secret string and pass that as the key. The resulting <code>KeyError</code> will include that string in its repr and will therefore appear in the traceback shown by the remote service, leaking the secret.</li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-title">
+        <h2 style="margin:0">Proof of concept (safe)</h2>
+        <button class="btn" onclick="toggle('poc')">Show/Hide</button>
+      </div>
+      <p class="lead" id="poc">The following demonstrates the idea with a placeholder flag. <strong>Do not include the real flag in a public write‑up.</strong></p>
+      <pre><code># Suppose flag variable contains the string "jail{REDACTED}" on the server.
+# If you send the following exact input to the vulnerable program (note: no quotes around flag):
+{}[flag]
+
+# What happens:
+# - The parser evaluates {} as an empty dict ({}),
+# - then it evaluates the name `flag` (which resolves to the secret string),
+# - it performs dict.__getitem__ with that string as key and raises KeyError.
+# - When the interpreter prints the unhandled KeyError, the repr() of the KeyError contains the key
+#   (i.e. the secret string), which appears in the remote traceback output and so leaks the flag.
+
+
+
+
+
+    </section>
+
+    <section class="card">
+      <div class="section-title">
+        <h2 style="margin:0">Credits & License</h2>
+      </div>
+      <div id="lic" class="lead">
+        <p>Author: ByteBreaker <a href="https://opensource.org/licenses/MIT" style="color:var(--accent)">MIT</a> </p>
+      </div>
+    </section>
+
+    <footer>
+    </footer>
+  </div>
+
+
+</body>
+</html>
